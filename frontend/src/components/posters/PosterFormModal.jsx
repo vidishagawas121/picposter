@@ -41,23 +41,31 @@ export const PosterFormModal = ({ open, poster, onClose, onSuccess, onSwitchToMu
   const [existingImageUrl, setExistingImageUrl] = useState('');
 
   const [categories, setCategories] = useState([]);
+  const [festivals, setFestivals] = useState([]);
+  const [selectedFestival, setSelectedFestival] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    const loadCategories = async () => {
+    const loadCategoriesAndFestivals = async () => {
       try {
-        const res = await categoryApi.getCategories();
-        if (res.data?.data) {
-          setCategories(res.data.data);
+        const [catRes, festRes] = await Promise.allSettled([
+          categoryApi.getCategories(),
+          posterApi.getFestivals(),
+        ]);
+        if (catRes.status === 'fulfilled' && catRes.value.data?.data) {
+          setCategories(catRes.value.data.data);
+        }
+        if (festRes.status === 'fulfilled' && festRes.value.data?.data) {
+          setFestivals(festRes.value.data.data);
         }
       } catch (err) {
-        console.error('Failed to fetch categories for poster form:', err);
+        console.error('Failed to fetch categories/festivals for poster form:', err);
       }
     };
 
     if (open) {
-      loadCategories();
+      loadCategoriesAndFestivals();
     }
   }, [open]);
 
@@ -73,6 +81,7 @@ export const PosterFormModal = ({ open, poster, onClose, onSuccess, onSwitchToMu
       setIsActive(poster.isActive !== undefined ? Boolean(poster.isActive) : true);
       setExistingImageUrl(poster.imageUrl || '');
       setImageFile(null);
+      setSelectedFestival('');
     } else {
       setTitle('');
       setCategory('');
@@ -84,6 +93,7 @@ export const PosterFormModal = ({ open, poster, onClose, onSuccess, onSwitchToMu
       setIsActive(true);
       setExistingImageUrl('');
       setImageFile(null);
+      setSelectedFestival('');
     }
     setError('');
   }, [poster, open]);
@@ -270,6 +280,30 @@ export const PosterFormModal = ({ open, poster, onClose, onSuccess, onSwitchToMu
                     ))}
                   </RadioGroup>
                 </FormControl>
+
+                <TextField
+                  select
+                  label="Festival (Optional)"
+                  fullWidth
+                  value={selectedFestival}
+                  onChange={(e) => {
+                    const kw = e.target.value;
+                    setSelectedFestival(kw);
+                    if (kw && !tags.some((t) => t.toLowerCase() === kw.toLowerCase())) {
+                      setTags([...tags, kw.toLowerCase()]);
+                    }
+                  }}
+                  helperText="Selecting a festival attaches its primary search keyword to tags"
+                >
+                  <MenuItem value="">
+                    <em>None (General Poster)</em>
+                  </MenuItem>
+                  {festivals.map((fest) => (
+                    <MenuItem key={fest.slug} value={fest.primaryKeyword}>
+                      {fest.name}
+                    </MenuItem>
+                  ))}
+                </TextField>
 
                 <TagInput
                   value={tags}

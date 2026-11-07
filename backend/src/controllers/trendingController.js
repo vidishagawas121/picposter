@@ -17,7 +17,13 @@ const catchAsync = require('../utils/catchAsync');
  * @access  Public
  */
 const getTrendingPosters = catchAsync(async (req, res) => {
-    const { page, limit, category, language, search, aspectRatio, trendingOnly } = req.query;
+    const { page, limit, category, language, search, aspectRatio, trendingOnly, asOf } = req.query;
+
+    let referenceDate = new Date();
+    // Test hook: override "today" reference date in non-production environments
+    if (process.env.NODE_ENV !== 'production' && typeof asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(asOf.trim())) {
+        referenceDate = `${asOf.trim()}T12:00:00+05:30`;
+    }
 
     const result = await CalendarTrendingService.getTrendingPosters({
         page,
@@ -27,12 +33,21 @@ const getTrendingPosters = catchAsync(async (req, res) => {
         search,
         aspectRatio,
         trendingOnly: trendingOnly !== 'false',
+        referenceDate,
     });
 
+    /**
+     * Response meta shape:
+     * - mode: "festival" | "random"
+     * - nearestFestival: { name, date, daysRemaining, status } | null
+     * - activeFestivals: Array<{ name, slug, date, status, daysRemaining }>
+     */
     return sendSuccess(res, 200, 'Trending posters retrieved successfully', result.posters, {
         page: result.page,
         totalPages: result.totalPages,
         totalCount: result.totalCount,
+        mode: result.mode,
+        nearestFestival: result.nearestFestival,
         activeFestivals: result.activeFestivals,
     });
 });
@@ -96,10 +111,21 @@ const getFestivalCalendar = catchAsync(async (req, res) => {
     });
 });
 
+/**
+ * @desc    Get full festival registry list for Admin dropdown
+ * @route   GET /api/v1/trending/festivals
+ * @access  Public
+ */
+const getFestivalList = catchAsync(async (req, res) => {
+    const festivals = CalendarTrendingService.getFestivalRegistryList();
+    return sendSuccess(res, 200, 'Festivals retrieved successfully', festivals);
+});
+
 module.exports = {
     getTrendingPosters,
     getTodayPosters,
     getUpcomingPosters,
     getFestivalCalendar,
+    getFestivalList,
 };
 

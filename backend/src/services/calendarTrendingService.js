@@ -16,6 +16,50 @@
 const mongoose = require('mongoose');
 const Poster = require('../models/Poster');
 
+const FESTIVAL_WINDOW_DAYS = 15;
+
+/**
+ * Returns date-only string 'YYYY-MM-DD' evaluated in Asia/Kolkata (IST).
+ */
+function getKolkataDateString(date = new Date()) {
+    if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())) {
+        return date.trim();
+    }
+    const d = date instanceof Date ? date : new Date(date);
+    return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+    }).format(isNaN(d.getTime()) ? new Date() : d);
+}
+
+/**
+ * Calculates date-only difference in days (date1 - date2).
+ */
+function getDayDifference(dateStr1, dateStr2) {
+    const [y1, m1, d1] = dateStr1.split('-').map(Number);
+    const [y2, m2, d2] = dateStr2.split('-').map(Number);
+    const utc1 = Date.UTC(y1, m1 - 1, d1);
+    const utc2 = Date.UTC(y2, m2 - 1, d2);
+    return Math.round((utc1 - utc2) / (24 * 60 * 60 * 1000));
+}
+
+/**
+ * Deterministic date-seeded 32-bit FNV-1a hash.
+ * Stable across page requests and refreshes on the same IST day;
+ * rotates deterministically on the next day.
+ */
+function getDeterministicSeedHash(dateStr, idStr) {
+    const str = `${dateStr}:${idStr}`;
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+        hash ^= str.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193);
+    }
+    return hash >>> 0;
+}
+
 /**
  * Multi-year calendar database for recurring Indian and Global festivals / events.
  * Keyed by slug with keywords, fixed solar dates (MM-DD), and variable lunar dates per year.
@@ -416,22 +460,23 @@ const FESTIVAL_REGISTRY = [
 
 class CalendarTrendingService {
     /**
-     * Resolves the exact Date instance for a festival entry in a given year.
+     * Resolves the exact Date string 'YYYY-MM-DD' for a festival entry in a given year.
      * @param {Object} festival
      * @param {number} year
-     * @returns {Date|null}
+     * @returns {string|null}
      */
     static resolveFestivalDate(festival, year) {
         if (festival.type === 'fixed') {
             const [month, day] = festival.date.split('-').map(Number);
-            return new Date(year, month - 1, day, 0, 0, 0, 0);
+            const mStr = String(month).padStart(2, '0');
+            const dStr = String(day).padStart(2, '0');
+            return `${year}-${mStr}-${dStr}`;
         }
 
         if (festival.type === 'variable' && festival.datesByYear) {
             const dateStr = festival.datesByYear[year];
             if (dateStr) {
-                const [y, m, d] = dateStr.split('-').map(Number);
-                return new Date(y, m - 1, d, 0, 0, 0, 0);
+                return dateStr;
             }
         }
 
@@ -439,21 +484,16 @@ class CalendarTrendingService {
     }
 
     /**
-     * Retrieve all active calendar events (Today, Yesterday, and upcoming within N days).
-     * Automatically updates as the calendar date advances.
+     * Retrieve all active calendar events (Today, Ongoing/Yesterday, and upcoming within N days).
+     * Computed strictly in Asia/Kolkata (IST) timezone using date-only comparison.
      *
-     * @param {Date} [referenceDate=new Date()]
-     * @param {number} [upcomingWindowDays=30]
+     * @param {Date|string} [referenceDate=new Date()]
+     * @param {number} [upcomingWindowDays=FESTIVAL_WINDOW_DAYS]
      * @returns {Array<Object>} List of calendar events sorted by date
      */
-    static getActiveCalendarEvents(referenceDate = new Date(), upcomingWindowDays = 30) {
-        const ref = new Date(referenceDate);
-        const currentYear = ref.getFullYear();
-        const startOfToday = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), 0, 0, 0, 0);
-        const endOfToday = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), 23, 59, 59, 999);
-        const startOfYesterday = new Date(startOfToday.getTime() - 24 * 60 * 60 * 1000);
-        const endOfUpcoming = new Date(startOfToday.getTime() + (upcomingWindowDays + 1) * 24 * 60 * 60 * 1000 - 1);
-
+    static getActiveCalendarEvents(referenceDate = new Date(), upcomingWindowDays = FESTIVAL_WINDOW_DAYS) {
+        const todayStr = getKolkataDateString(referenceDate);
+        const currentYear = Number(todayStr.split('-')[0]);
         const events = [];
 
         // Check festivals for both current year and next year (for year-end transitions like Dec -> Jan)
@@ -461,25 +501,25 @@ class CalendarTrendingService {
 
         for (const festival of FESTIVAL_REGISTRY) {
             for (const yr of yearsToCheck) {
-                const eventDate = this.resolveFestivalDate(festival, yr);
-                if (!eventDate) continue;
+                const eventDateStr = this.resolveFestivalDate(festival, yr);
+                if (!eventDateStr) continue;
 
-                // Include if within range [yesterday, upcomingWindow]
-                if (eventDate >= startOfYesterday && eventDate <= endOfUpcoming) {
-                    const diffDays = Math.round((eventDate.getTime() - startOfToday.getTime()) / (24 * 60 * 60 * 1000));
+                const diffDays = getDayDifference(eventDateStr, todayStr);
 
+                // Include if within range [yesterday (-1) to upcomingWindowDays]
+                if (diffDays >= -1 && diffDays <= upcomingWindowDays) {
                     let status = 'upcoming';
-                    if (eventDate >= startOfToday && eventDate <= endOfToday) {
+                    if (diffDays === 0) {
                         status = 'today';
-                    } else if (eventDate >= startOfYesterday && eventDate < startOfToday) {
+                    } else if (diffDays === -1) {
                         status = 'yesterday';
                     }
 
                     events.push({
                         name: festival.name,
                         slug: festival.slug,
-                        date: eventDate,
-                        dateString: eventDate.toISOString().split('T')[0],
+                        date: new Date(`${eventDateStr}T00:00:00+05:30`),
+                        dateString: eventDateStr,
                         daysRemaining: diffDays,
                         status, // 'today' | 'upcoming' | 'yesterday'
                         isToday: status === 'today',
@@ -490,8 +530,11 @@ class CalendarTrendingService {
             }
         }
 
-        // Sort events chronologically: today first, then closest upcoming
-        events.sort((a, b) => a.date.getTime() - b.date.getTime());
+        // Sort events chronologically: today first (0), then closest upcoming (1, 2, ...), then ongoing (-1)
+        events.sort((a, b) => {
+            const orderScore = (x) => (x.daysRemaining === 0 ? -100 : x.daysRemaining > 0 ? x.daysRemaining : 1000);
+            return orderScore(a) - orderScore(b);
+        });
 
         return events;
     }
@@ -499,59 +542,59 @@ class CalendarTrendingService {
     /**
      * Matches a poster against the active festival calendar using:
      * 1. Explicit poster.eventDate (if present)
-     * 2. Poster title & tags against festival keywords
+     * 2. Poster title & tags against festival keywords (case-insensitive, '#' stripped)
      * 3. Category matching
      *
      * @param {Object} poster
      * @param {Array<Object>} activeEvents
-     * @param {Date} [referenceDate=new Date()]
+     * @param {Date|string} [referenceDate=new Date()]
      * @returns {Object|null} Matching event info or null
      */
     static matchPosterToEvent(poster, activeEvents, referenceDate = new Date()) {
-        const ref = new Date(referenceDate);
-        const startOfToday = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), 0, 0, 0, 0);
-        const endOfToday = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), 23, 59, 59, 999);
+        const todayStr = getKolkataDateString(referenceDate);
 
         // 1. Direct match on poster.eventDate if defined
         if (poster.eventDate) {
-            const pDate = new Date(poster.eventDate);
-            if (!isNaN(pDate.getTime())) {
-                const diffDays = Math.round((pDate.getTime() - startOfToday.getTime()) / (24 * 60 * 60 * 1000));
-                let status = 'upcoming';
-                if (pDate >= startOfToday && pDate <= endOfToday) {
-                    status = 'today';
-                } else if (diffDays < 0) {
-                    status = diffDays === -1 ? 'yesterday' : 'past';
-                }
-                return {
-                    name: poster.title,
-                    slug: 'custom-event',
-                    date: pDate,
-                    dateString: pDate.toISOString().split('T')[0],
-                    daysRemaining: diffDays,
-                    status,
-                    isToday: status === 'today',
-                    matchType: 'explicit_date',
-                };
+            const pDateStr = getKolkataDateString(poster.eventDate);
+            const diffDays = getDayDifference(pDateStr, todayStr);
+            let status = 'upcoming';
+            if (diffDays === 0) {
+                status = 'today';
+            } else if (diffDays === -1) {
+                status = 'yesterday';
+            } else if (diffDays < -1) {
+                status = 'past';
             }
+            return {
+                name: poster.title,
+                slug: 'custom-event',
+                date: new Date(`${pDateStr}T00:00:00+05:30`),
+                dateString: pDateStr,
+                daysRemaining: diffDays,
+                status,
+                isToday: status === 'today',
+                matchType: 'explicit_date',
+            };
         }
 
-        // 2. Keyword and tag matching against active calendar events
-        const posterTitle = (poster.title || '').toLowerCase();
-        const posterTags = Array.isArray(poster.tags) ? poster.tags.map((t) => t.toLowerCase()) : [];
-        const posterCategory = (poster.category || '').toLowerCase();
+        // 2. Keyword and tag matching against active calendar events in title AND tags
+        const posterTitle = (poster.title || '').toLowerCase().trim();
+        const posterTags = Array.isArray(poster.tags)
+            ? poster.tags.map((t) => t.toString().toLowerCase().replace(/^#/, '').trim()).filter(Boolean)
+            : [];
+        const posterCategory = (poster.category || '').toLowerCase().trim();
 
         for (const event of activeEvents) {
             for (const kw of event.keywords) {
-                const kwLower = kw.toLowerCase();
+                const kwLower = kw.toLowerCase().trim();
 
                 // Title contains keyword
                 if (posterTitle.includes(kwLower)) {
                     return { ...event, matchType: 'title_keyword', matchedKeyword: kw };
                 }
 
-                // Any tag matches keyword
-                if (posterTags.some((tag) => tag.includes(kwLower) || kwLower.includes(tag))) {
+                // Any tag matches keyword or keyword matches tag
+                if (posterTags.some((tag) => tag && (tag.includes(kwLower) || kwLower.includes(tag)))) {
                     return { ...event, matchType: 'tag_keyword', matchedKeyword: kw };
                 }
             }
@@ -571,23 +614,26 @@ class CalendarTrendingService {
      *
      * Scoring Rules:
      * - Today's festival/event:       1,000,000 + popularity
-     * - Upcoming festival/event:      800,000 - (daysRemaining * 10,000) + popularity
-     * - Yesterday's festival/event:   400,000 + popularity
+     * - Upcoming festival/event:      900,000 - (daysRemaining * 10,000) + popularity
+     * - Ongoing/Yesterday's event:    400,000 + popularity
      * - Manual isTrending=true:       200,000 + popularity
      * - General poster:               0 + popularity
      *
      * @param {Object} poster
      * @param {Array<Object>} activeEvents
-     * @param {Date} [referenceDate=new Date()]
-     * @returns {Object} { score, matchedEvent, eventStatus, daysRemaining, isTrending }
+     * @param {Date|string} [referenceDate=new Date()]
+     * @returns {Object} { score, seedHash, matchedEvent, eventStatus, daysRemaining, isTrending, isDateTrending }
      */
     static computePosterTrendingScore(poster, activeEvents, referenceDate = new Date()) {
-        const matchedEvent = this.matchPosterToEvent(poster, activeEvents, referenceDate);
+        const todayStr = getKolkataDateString(referenceDate);
+        const posterId = (poster._id || poster.id || '').toString();
+        const seedHash = getDeterministicSeedHash(todayStr, posterId);
+
+        const matchedEvent = CalendarTrendingService.matchPosterToEvent(poster, activeEvents, referenceDate);
 
         const downloads = Number(poster.downloadsCount) || 0;
         const shares = Number(poster.sharesCount) || 0;
         const views = Number(poster.viewsCount) || 0;
-        // Engagement bonus gives top downloaded posters within the same day a boost
         const engagementBonus = Math.min(5000, downloads * 5 + shares * 10 + views);
 
         let baseScore = 0;
@@ -600,25 +646,18 @@ class CalendarTrendingService {
             daysRemaining = matchedEvent.daysRemaining;
 
             if (matchedEvent.status === 'today') {
-                // TODAY's event: Absolute Highest Priority (Tier 1)
                 baseScore = 1000000;
                 isDateTrending = true;
             } else if (matchedEvent.status === 'upcoming') {
-                // UPCOMING event: Tier 2 (Closer events get strictly higher scores)
-                // Day 1 (tomorrow): ~890,000
-                // Day 2:            ~880,000
-                // Day 10:           ~800,000
                 const dayPenalty = Math.max(0, matchedEvent.daysRemaining * 10000);
                 baseScore = Math.max(500000, 900000 - dayPenalty);
                 isDateTrending = true;
             } else if (matchedEvent.status === 'yesterday') {
-                // Ongoing / Yesterday's event: Tier 3
                 baseScore = 400000;
                 isDateTrending = true;
             }
         }
 
-        // Manual isTrending boost if not already boosted by calendar
         if (poster.isTrending && baseScore < 200000) {
             baseScore = 200000;
         }
@@ -628,7 +667,10 @@ class CalendarTrendingService {
 
         return {
             score: totalScore,
-            matchedEvent: matchedEvent ? { name: matchedEvent.name, slug: matchedEvent.slug, date: matchedEvent.dateString } : null,
+            seedHash,
+            matchedEvent: matchedEvent
+                ? { name: matchedEvent.name, slug: matchedEvent.slug, date: matchedEvent.dateString }
+                : null,
             eventStatus,
             daysRemaining,
             isTrending: isEffectiveTrending,
@@ -638,7 +680,7 @@ class CalendarTrendingService {
 
     /**
      * Retrieve calendar-prioritized trending posters directly from MongoDB.
-     * Automatically prioritizes today's and upcoming festival/event posters based on dates.
+     * Implements "nearest festival first, otherwise random".
      *
      * @param {Object} options
      * @param {number} [options.page=1]
@@ -648,8 +690,8 @@ class CalendarTrendingService {
      * @param {string} [options.search]
      * @param {string} [options.aspectRatio]
      * @param {boolean} [options.trendingOnly=true] If true, returns only trending items
-     * @param {Date} [options.referenceDate=new Date()]
-     * @returns {Promise<{ posters: Array<Object>, totalCount: number, page: number, totalPages: number, activeFestivals: Array<Object> }>}
+     * @param {Date|string} [options.referenceDate=new Date()]
+     * @returns {Promise<{ posters: Array<Object>, totalCount: number, page: number, totalPages: number, mode: string, nearestFestival: Object|null, activeFestivals: Array<Object> }>}
      */
     static async getTrendingPosters(options = {}) {
         const {
@@ -667,8 +709,8 @@ class CalendarTrendingService {
         const parsedLimit = Math.max(1, Math.min(100, parseInt(limit, 10) || 20));
         const skip = (parsedPage - 1) * parsedLimit;
 
-        // 1. Get active calendar events (today + next 30 days)
-        const activeEvents = this.getActiveCalendarEvents(referenceDate, 30);
+        // 1. Get active calendar events (today, ongoing, upcoming within FESTIVAL_WINDOW_DAYS) in Asia/Kolkata IST
+        const activeEvents = CalendarTrendingService.getActiveCalendarEvents(referenceDate, FESTIVAL_WINDOW_DAYS);
 
         // 2. Build MongoDB query filter
         const filter = { isActive: true };
@@ -695,18 +737,21 @@ class CalendarTrendingService {
         }
 
         // 3. Fetch candidate posters
-        // We fetch active posters and score them in-memory to guarantee exact calendar prioritization
-        const allCandidates = await Poster.find(filter)
-            .select('title imageUrl thumbnailUrl category language tags aspectRatio isTrending isPremium downloadsCount sharesCount viewsCount eventDate createdAt')
-            .lean();
+        const PosterModel = options.PosterModel || Poster;
+        let query = PosterModel.find(filter);
+        if (typeof query.select === 'function') {
+            query = query.select('title imageUrl thumbnailUrl category language tags aspectRatio isTrending isPremium downloadsCount sharesCount viewsCount eventDate createdAt');
+        }
+        const allCandidates = typeof query.lean === 'function' ? await query.lean() : await query;
 
-        // 4. Score all candidates using the calendar engine
+        // 4. Score all candidates using the calendar engine & attach date-seeded hash
         const scored = allCandidates.map((poster) => {
-            const meta = this.computePosterTrendingScore(poster, activeEvents, referenceDate);
+            const meta = CalendarTrendingService.computePosterTrendingScore(poster, activeEvents, referenceDate);
             return {
                 ...poster,
                 id: poster._id,
                 trendingScore: meta.score,
+                seedHash: meta.seedHash,
                 matchedEvent: meta.matchedEvent,
                 eventStatus: meta.eventStatus,
                 daysRemaining: meta.daysRemaining,
@@ -715,18 +760,52 @@ class CalendarTrendingService {
             };
         });
 
-        // 5. Filter for trending items if requested
-        const filtered = trendingOnly
-            ? scored.filter((p) => p.isTrending || p.trendingScore >= 200000)
-            : scored;
+        // 5. Determine Festival Mode vs. Random Mode
+        // Festival mode = at least one active poster matches a festival that is today, ongoing/yesterday, or upcoming within FESTIVAL_WINDOW_DAYS
+        const festivalPosters = scored.filter(
+            (p) => p.eventStatus && (p.daysRemaining >= -1 && p.daysRemaining <= FESTIVAL_WINDOW_DAYS)
+        );
+        const isFestivalMode = festivalPosters.length > 0;
+        const mode = isFestivalMode ? 'festival' : 'random';
 
-        // 6. Sort strictly by calendar trending score DESC, then createdAt DESC
-        filtered.sort((a, b) => {
-            if (b.trendingScore !== a.trendingScore) {
-                return b.trendingScore - a.trendingScore;
+        // Identify the nearest festival that actually has active matching posters
+        let nearestFestival = null;
+        if (isFestivalMode) {
+            const matchedEventsWithPosters = activeEvents.filter((ev) =>
+                festivalPosters.some((p) => p.matchedEvent && p.matchedEvent.slug === ev.slug)
+            );
+            const nearestEvent = matchedEventsWithPosters.length > 0 ? matchedEventsWithPosters[0] : null;
+            if (nearestEvent) {
+                nearestFestival = {
+                    name: nearestEvent.name,
+                    date: nearestEvent.dateString,
+                    daysRemaining: nearestEvent.daysRemaining,
+                    status: nearestEvent.status,
+                };
             }
-            return new Date(b.createdAt) - new Date(a.createdAt);
-        });
+        }
+
+        let filtered = [];
+        if (isFestivalMode) {
+            // Festival mode: keep current tier scoring (today > upcoming by days remaining > ongoing > trending > general)
+            // Make sure posters matched to a festival are included even if isTrending=false
+            filtered = trendingOnly
+                ? scored.filter((p) => p.isTrending || p.isDateTrending || p.eventStatus != null || p.trendingScore >= 200000)
+                : scored;
+
+            // Sort strictly by calendar trending score DESC, then date-seeded hash ASC for stable deterministic tie-breaking
+            filtered.sort((a, b) => {
+                if (b.trendingScore !== a.trendingScore) {
+                    return b.trendingScore - a.trendingScore;
+                }
+                return a.seedHash - b.seedHash;
+            });
+        } else {
+            // Random mode (no festival in window):
+            // Shuffle all candidates with the same date-seeded approach, then paginate.
+            filtered = scored;
+            filtered.sort((a, b) => a.seedHash - b.seedHash);
+        }
 
         const totalCount = filtered.length;
         const totalPages = Math.ceil(totalCount / parsedLimit) || 1;
@@ -737,6 +816,8 @@ class CalendarTrendingService {
             totalCount,
             page: parsedPage,
             totalPages,
+            mode,
+            nearestFestival,
             activeFestivals: activeEvents.map((e) => ({
                 name: e.name,
                 slug: e.slug,
@@ -749,22 +830,20 @@ class CalendarTrendingService {
 
     /**
      * Get festival calendar schedule with matching poster counts.
-     * @param {Date} [referenceDate=new Date()]
+     * @param {Date|string} [referenceDate=new Date()]
      * @param {number} [daysAhead=60]
      */
     static async getFestivalSchedule(referenceDate = new Date(), daysAhead = 60) {
-        const events = this.getActiveCalendarEvents(referenceDate, daysAhead);
+        const events = CalendarTrendingService.getActiveCalendarEvents(referenceDate, daysAhead);
 
         const schedule = [];
         for (const ev of events) {
-            // Count posters matching this festival
             const regexList = ev.keywords.map((kw) => new RegExp(kw, 'i'));
             const count = await Poster.countDocuments({
                 isActive: true,
                 $or: [
                     { title: { $in: regexList } },
                     { tags: { $in: regexList } },
-                    { eventDate: { $gte: new Date(ev.date.getTime()), $lte: new Date(ev.date.getTime() + 24 * 60 * 60 * 1000 - 1) } },
                 ],
             });
 
@@ -779,6 +858,17 @@ class CalendarTrendingService {
         }
 
         return schedule;
+    }
+
+    /**
+     * Expose list of distinct festivals for Admin selection.
+     */
+    static getFestivalRegistryList() {
+        return FESTIVAL_REGISTRY.map((f) => ({
+            name: f.name,
+            slug: f.slug,
+            primaryKeyword: f.keywords[0],
+        })).sort((a, b) => a.name.localeCompare(b.name));
     }
 }
 

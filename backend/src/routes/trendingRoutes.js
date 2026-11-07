@@ -18,6 +18,7 @@ const trendingController = require('../controllers/trendingController');
 router.get('/today', trendingController.getTodayPosters);
 router.get('/upcoming', trendingController.getUpcomingPosters);
 router.get('/calendar', trendingController.getFestivalCalendar);
+router.get('/festivals', trendingController.getFestivalList);
 router.get('/', trendingController.getTrendingPosters);
 
 module.exports = router;

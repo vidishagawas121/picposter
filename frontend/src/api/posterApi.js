@@ -22,4 +22,5 @@ export const posterApi = {
   deletePoster: (id) => axiosInstance.delete(`/admin/posters/${id}`),
   deleteMultiplePosters: (ids) =>
     axiosInstance.delete('/admin/posters/bulk', { data: { ids } }),
+  getFestivals: () => axiosInstance.get('/trending/festivals'),
 };

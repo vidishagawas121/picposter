@@ -55,26 +55,34 @@ export const MultiPosterFormModal = ({ open, onClose, onSuccess }) => {
   const [isActive, setIsActive] = useState(true);
 
   const [categories, setCategories] = useState([]);
+  const [festivals, setFestivals] = useState([]);
+  const [selectedFestival, setSelectedFestival] = useState('');
   const [loading, setLoading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [error, setError] = useState('');
   const [results, setResults] = useState(null); // { successful: [], failed: [], total, successCount, failureCount }
 
-  // Fetch categories on open
+  // Fetch categories and festivals on open
   useEffect(() => {
-    const loadCategories = async () => {
+    const loadCategoriesAndFestivals = async () => {
       try {
-        const res = await categoryApi.getCategories();
-        if (res.data?.data) {
-          setCategories(res.data.data);
+        const [catRes, festRes] = await Promise.allSettled([
+          categoryApi.getCategories(),
+          posterApi.getFestivals(),
+        ]);
+        if (catRes.status === 'fulfilled' && catRes.value.data?.data) {
+          setCategories(catRes.value.data.data);
+        }
+        if (festRes.status === 'fulfilled' && festRes.value.data?.data) {
+          setFestivals(festRes.value.data.data);
         }
       } catch (err) {
-        console.error('Failed to fetch categories:', err);
+        console.error('Failed to fetch categories/festivals:', err);
       }
     };
 
     if (open) {
-      loadCategories();
+      loadCategoriesAndFestivals();
     }
   }, [open]);
 
@@ -90,6 +98,7 @@ export const MultiPosterFormModal = ({ open, onClose, onSuccess }) => {
     setCategory('');
     setLanguage('English');
     setTags([]);
+    setSelectedFestival('');
     setAspectRatio('1:1');
     setIsTrending(false);
     setIsPremium(false);
@@ -594,6 +603,31 @@ export const MultiPosterFormModal = ({ open, onClose, onSuccess }) => {
                       ))}
                     </RadioGroup>
                   </FormControl>
+
+                  <TextField
+                    select
+                    label="Festival (Optional)"
+                    fullWidth
+                    value={selectedFestival}
+                    disabled={loading}
+                    onChange={(e) => {
+                      const kw = e.target.value;
+                      setSelectedFestival(kw);
+                      if (kw && !tags.some((t) => t.toLowerCase() === kw.toLowerCase())) {
+                        setTags([...tags, kw.toLowerCase()]);
+                      }
+                    }}
+                    helperText="Selecting a festival attaches its primary search keyword to tags"
+                  >
+                    <MenuItem value="">
+                      <em>None (General Poster)</em>
+                    </MenuItem>
+                    {festivals.map((fest) => (
+                      <MenuItem key={fest.slug} value={fest.primaryKeyword}>
+                        {fest.name}
+                      </MenuItem>
+                    ))}
+                  </TextField>
 
                   <TagInput
                     value={tags}
