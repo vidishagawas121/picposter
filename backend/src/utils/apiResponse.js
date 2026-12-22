@@ -14,6 +14,7 @@ const sendSuccess = (res, statusCode = 200, message = 'Operation completed succe
     if (meta.page !== undefined) responsePayload.page = meta.page;
     if (meta.totalPages !== undefined) responsePayload.totalPages = meta.totalPages;
     if (meta.totalCount !== undefined) responsePayload.totalCount = meta.totalCount;
+    if (meta.personalization !== undefined) responsePayload.personalization = meta.personalization;
 
     return res.status(statusCode).json(responsePayload);
 };

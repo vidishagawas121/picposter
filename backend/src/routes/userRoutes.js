@@ -11,6 +11,10 @@ router.get('/profile', userController.getProfile);
 router.put('/profile', userController.updateProfile);
 router.post('/photo', upload.single('photo'), userController.uploadPhoto);
 
+router.get('/preferences', userController.getPreferences);
+router.put('/preferences', userController.updatePreferences);
+router.post('/preferences/skip', userController.skipPreferencesPopup);
+
 router.get('/creations', userController.getCreations);
 router.post('/creations', upload.single('image'), userController.createCreation);
 

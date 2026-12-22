@@ -1,6 +1,8 @@
+const mongoose = require('mongoose');
 const Category = require('../models/Category');
 const Poster = require('../models/Poster');
 const imageService = require('../services/imageService');
+const preferenceService = require('../services/preferenceService');
 const AppError = require('../utils/appError');
 const { sendSuccess } = require('../utils/apiResponse');
 const catchAsync = require('../utils/catchAsync');
@@ -150,6 +152,28 @@ const getPosters = catchAsync(async (req, res) => {
 });
 
 /**
+ * @desc    Get personalized poster recommendations ("Recommended For You")
+ * @route   GET /api/v1/posters/recommended
+ * @access  Public / Optional Auth
+ */
+const getRecommendedPosters = catchAsync(async (req, res) => {
+    const result = await preferenceService.getRecommendedPosters(req.user || null, req.query);
+
+    return sendSuccess(
+        res,
+        200,
+        'Recommended posters retrieved successfully',
+        result.posters,
+        {
+            page: result.page,
+            totalPages: result.totalPages,
+            totalCount: result.totalCount,
+            personalization: result.personalization,
+        }
+    );
+});
+
+/**
  * @desc    Get single poster by ID
  * @route   GET /api/v1/posters/:id
  * @access  Public
@@ -194,11 +218,23 @@ const createPoster = catchAsync(async (req, res, next) => {
         ? tags.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean)
         : [];
 
+    let categorySlug = category.toLowerCase().trim();
+    let categoryDoc = null;
+    if (mongoose.Types.ObjectId.isValid(category)) {
+        categoryDoc = await Category.findById(category);
+        if (categoryDoc) categorySlug = categoryDoc.slug;
+    } else {
+        categoryDoc = await Category.findOne({
+            $or: [{ slug: categorySlug }, { name: new RegExp(`^${escapeRegex(category.trim())}$`, 'i') }],
+        });
+    }
+
     const poster = await Poster.create({
         title: title.trim(),
         imageUrl,
         thumbnailUrl: thumbnailUrl || imageUrl,
-        category: category.toLowerCase().trim(),
+        category: categorySlug,
+        categoryId: categoryDoc ? categoryDoc._id : null,
         language: language || 'English',
         tags: parsedTags,
         aspectRatio: aspectRatio || '1:1',
@@ -249,6 +285,7 @@ module.exports = {
     getCategories,
     createCategory,
     getPosters,
+    getRecommendedPosters,
     getPosterById,
     createPoster,
     recordAction,
