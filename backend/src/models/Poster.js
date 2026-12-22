@@ -82,5 +82,6 @@ const posterSchema = new mongoose.Schema(
 
 // Compound index for high-speed filtered queries
 posterSchema.index({ category: 1, language: 1, isActive: 1, createdAt: -1 });
+posterSchema.index({ categoryId: 1, isActive: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Poster', posterSchema, 'posters');

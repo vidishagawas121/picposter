@@ -62,6 +62,24 @@ const userSchema = new mongoose.Schema(
                 ref: 'Poster',
             },
         ],
+        preferredCategories: [
+            {
+                type: mongoose.Schema.Types.ObjectId,
+                ref: 'Category',
+            },
+        ],
+        interestPopupShown: {
+            type: Boolean,
+            default: false,
+        },
+        interestPopupSkipped: {
+            type: Boolean,
+            default: false,
+        },
+        preferencesUpdatedAt: {
+            type: Date,
+            default: null,
+        },
         lastLoginAt: {
             type: Date,
             default: Date.now,

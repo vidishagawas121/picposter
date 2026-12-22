@@ -3,6 +3,7 @@ const User = require('../models/User');
 const UserCreation = require('../models/UserCreation');
 const Poster = require('../models/Poster');
 const imageService = require('../services/imageService');
+const preferenceService = require('../services/preferenceService');
 const AppError = require('../utils/appError');
 const { sendSuccess } = require('../utils/apiResponse');
 const catchAsync = require('../utils/catchAsync');
@@ -13,7 +14,10 @@ const catchAsync = require('../utils/catchAsync');
  * @access  Private
  */
 const getProfile = catchAsync(async (req, res) => {
-    const user = await User.findById(req.user._id);
+    const [user, prefs] = await Promise.all([
+        User.findById(req.user._id),
+        preferenceService.getUserPreferences(req.user._id),
+    ]);
 
     return sendSuccess(res, 200, 'User profile fetched successfully', {
         id: user._id,
@@ -26,6 +30,12 @@ const getProfile = catchAsync(async (req, res) => {
         isVerified: user.isVerified,
         role: user.role,
         savedTemplates: user.savedTemplates,
+        preferredCategories: prefs.preferredCategories,
+        preferredCategoryIds: prefs.preferredCategoryIds,
+        interestPopupShown: prefs.interestPopupShown,
+        interestPopupSkipped: prefs.interestPopupSkipped,
+        shouldShowInterestPopup: prefs.shouldShowPopup,
+        preferencesUpdatedAt: prefs.preferencesUpdatedAt,
         createdAt: user.createdAt,
         updatedAt: user.updatedAt,
     });
@@ -272,6 +282,36 @@ const unsaveTemplate = catchAsync(async (req, res) => {
     });
 });
 
+/**
+ * @desc    Get user category preferences and one-time popup eligibility
+ * @route   GET /api/v1/user/preferences
+ * @access  Private
+ */
+const getPreferences = catchAsync(async (req, res) => {
+    const prefs = await preferenceService.getUserPreferences(req.user._id);
+    return sendSuccess(res, 200, 'User preferences fetched successfully', prefs);
+});
+
+/**
+ * @desc    Save or update user preferred categories (onboarding or Profile -> Edit Interests)
+ * @route   PUT /api/v1/user/preferences
+ * @access  Private
+ */
+const updatePreferences = catchAsync(async (req, res) => {
+    const prefs = await preferenceService.saveUserPreferences(req.user._id, req.body);
+    return sendSuccess(res, 200, 'User preferences updated successfully', prefs);
+});
+
+/**
+ * @desc    Record that user skipped the one-time category selection popup
+ * @route   POST /api/v1/user/preferences/skip
+ * @access  Private
+ */
+const skipPreferencesPopup = catchAsync(async (req, res) => {
+    const prefs = await preferenceService.skipInterestPopup(req.user._id);
+    return sendSuccess(res, 200, 'Category selection popup skipped', prefs);
+});
+
 module.exports = {
     getProfile,
     updateProfile,
@@ -281,4 +321,7 @@ module.exports = {
     getSavedTemplates,
     saveTemplate,
     unsaveTemplate,
+    getPreferences,
+    updatePreferences,
+    skipPreferencesPopup,
 };
